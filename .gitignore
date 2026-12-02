@@ -1,0 +1,31 @@
+# Dependencies and build output
+node_modules/
+.next/
+dist/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Secrets: keys and environment files never enter the repository (REL-5).
+# Forks are public.
+.env
+.env.*
+!.env.example
+keys.json
+*.key
+*.pem
+*.age
+age-key*.txt
+
+# Backups may hold personal data, even encrypted
+backups/
+*.dump
+*.sql.gz
+
+# Test output
+test-results/
+playwright-report/
+
+# Demo video work: stills, previews and MP4s
+video-out/

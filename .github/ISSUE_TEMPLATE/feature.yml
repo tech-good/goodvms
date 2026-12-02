@@ -1,0 +1,20 @@
+name: Feature request
+description: Something GoodVMS could do for your organisation.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What your organisation needs
+      description: The problem, in your own words, and who has it (volunteers, staff, admins).
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How you imagine it working
+  - type: textarea
+    id: spec
+    attributes:
+      label: Related requirements
+      description: Any requirement IDs (as cited in the tests) this touches, such as PRG-3.

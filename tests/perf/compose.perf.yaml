@@ -1,0 +1,18 @@
+# QLT-3: the stack held to the specification's server, 2 virtual CPUs and
+# 4 GB of memory in total, and the database reachable on 127.0.0.1:55433
+# for seeding test data. For the performance test only; never on a server.
+services:
+  app:
+    cpus: 1.0
+    mem_limit: 1536m
+  worker:
+    cpus: 0.25
+    mem_limit: 768m
+  db:
+    cpus: 0.75
+    mem_limit: 1792m
+    # Docker publishes no ports from an internal-only network, which is the
+    # point in production; here the test needs to reach it.
+    networks: [internal, edge]
+    ports:
+      - "127.0.0.1:55433:5432"

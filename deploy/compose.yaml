@@ -1,0 +1,147 @@
+# GoodVMS on one server. Run it through ./vms, which writes .env.
+#
+# - app:    the front guard and Next.js, published on 127.0.0.1 only (HRD-1).
+#           Put the organisation's own proxy or load balancer in front.
+# - worker: scheduled and slow jobs. Never published.
+# - db:     PostgreSQL, on an internal network. Never published.
+# - mailpit: a test inbox, only for local testing.
+# - keygen, migrate and setup-link are one-off tools that ./vms runs.
+
+name: ${COMPOSE_PROJECT_NAME:-goodvms}
+
+x-app: &app
+  image: goodvms:${VMS_IMAGE_TAG:-local}
+  build:
+    context: ..
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp
+  volumes:
+    - keys:/etc/vms:ro
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  app:
+    <<: *app
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:?Run ./vms install first}
+      ALLOW_INSECURE_HTTP: ${ALLOW_INSECURE_HTTP:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.30.80.1}
+      DATABASE_URL: postgres://vms_app:${VMS_APP_PASSWORD}@db:5432/vms
+      # DEMO-1: set only in a demo's settings.
+      VMS_DEMO: ${VMS_DEMO:-}
+    ports:
+      - "${VMS_BIND:-127.0.0.1}:${VMS_PORT:-8080}:8080"
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=10001,gid=10001,mode=0700
+    networks: [internal, edge]
+
+  worker:
+    <<: *app
+    command: ["node", "dist/worker.mjs"]
+    environment:
+      DATABASE_URL: postgres://vms_app:${VMS_APP_PASSWORD}@db:5432/vms
+      # Links in reminders point here.
+      APP_ORIGIN: ${APP_ORIGIN}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      VMS_DEMO: ${VMS_DEMO:-}
+    healthcheck:
+      disable: true
+    volumes:
+      - keys:/etc/vms:ro
+      # OPS-3: encrypted backups. ./vms backup copies them out for safe keeping.
+      - backups:/backups
+    # The edge network reaches the email provider (HRD-5).
+    networks: [internal, edge]
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./vms install first}
+      VMS_OWNER_PASSWORD: ${VMS_OWNER_PASSWORD}
+      VMS_APP_PASSWORD: ${VMS_APP_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./db/init.sh:/docker-entrypoint-initdb.d/10-goodvms.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "vms"]
+      interval: 5s
+      retries: 20
+    # No ports: PostgreSQL is reachable only by the app and the worker.
+    networks: [internal]
+
+  # A local test inbox for --local-testing installs: every email the
+  # worker sends lands here, at http://127.0.0.1:8025. Never on a server.
+  mailpit:
+    image: axllent/mailpit:v1.34
+    profiles: [mail-testing]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    networks: [edge]
+
+  keygen:
+    image: goodvms:${VMS_IMAGE_TAG:-local}
+    profiles: [tools]
+    command: ["node", "dist/cli.mjs", "keys", "generate", "--out", "/etc/vms/keys.json"]
+    volumes:
+      - keys:/etc/vms
+    network_mode: none
+
+  migrate:
+    image: goodvms:${VMS_IMAGE_TAG:-local}
+    profiles: [tools]
+    command: ["node", "dist/cli.mjs", "migrate", "--folder", "/app/drizzle"]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://vms_owner:${VMS_OWNER_PASSWORD}@db:5432/vms
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+  # DEMO-2, DEMO-6: fills a demo with its made-up data, as the database
+  # owner; `./vms demo reset` runs it with `demo reset`. Refuses unless VMS_DEMO=1.
+  demo-seed:
+    image: goodvms:${VMS_IMAGE_TAG:-local}
+    profiles: [tools]
+    command: ["node", "dist/cli.mjs", "demo", "seed"]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://vms_owner:${VMS_OWNER_PASSWORD}@db:5432/vms
+      APP_ORIGIN: ${APP_ORIGIN}
+      VMS_DEMO: ${VMS_DEMO:-}
+    volumes:
+      - keys:/etc/vms:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+volumes:
+  db-data:
+  backups:
+  # The key file (ENC-5). Never in the image or the repository.
+  keys:
+
+networks:
+  internal:
+    internal: true
+  edge:
+    ipam:
+      config:
+        - subnet: ${VMS_SUBNET:-172.30.80.0/24}
+          gateway: ${VMS_GATEWAY:-172.30.80.1}

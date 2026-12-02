@@ -1,0 +1,44 @@
+# Weekly dependency and security updates.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: deps
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: docker-compose
+    directories: [/deploy, /tests/integration]
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: deps
+    # Postgres stays on 18: a new major version can't open an existing
+    # installation's data, so moving needs an upgrade path in `vms update`
+    # first. Patches within 18 still come through.
+    ignore:
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: deps

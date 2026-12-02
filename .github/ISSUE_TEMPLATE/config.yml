@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: User guide
+    url: https://github.com/tech-good/goodvms/blob/main/docs/guide/README.md
+    about: How volunteers, the team and admins use GoodVMS.

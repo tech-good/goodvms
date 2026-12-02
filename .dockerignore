@@ -1,0 +1,12 @@
+node_modules
+.next
+dist
+coverage
+tests
+.env
+.env.*
+keys.json
+*.key
+*.pem
+backups
+.git

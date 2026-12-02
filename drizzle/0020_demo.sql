@@ -1,0 +1,1 @@
+ALTER TABLE "settings" ADD COLUMN "demo" boolean DEFAULT false NOT NULL;

@@ -1,0 +1,17 @@
+# An example Caddyfile for GoodVMS (HRD-7). Caddy gets and renews the
+# certificate itself and redirects HTTP to HTTPS. Replace
+# volunteer.example.org with your address; ./vms proxy-example caddy fills
+# it in.
+
+volunteer.example.org {
+	request_body {
+		max_size 5MB
+	}
+
+	# Drop the header that let requests skip Next.js middleware
+	# (CVE-2025-29927). The app drops it too.
+	request_header -X-Middleware-Subrequest
+
+	# Caddy sets X-Forwarded-For and X-Forwarded-Proto itself.
+	reverse_proxy 127.0.0.1:8080
+}

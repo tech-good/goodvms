@@ -1,0 +1,26 @@
+# A throwaway PostgreSQL for the integration tests, set up by the same
+# init script as an installation. Start it with `npm run db:test:up`.
+name: goodvms-test
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: test-superuser
+      VMS_OWNER_PASSWORD: test-owner
+      VMS_APP_PASSWORD: test-app
+    volumes:
+      - ../../deploy/db/init.sh:/docker-entrypoint-initdb.d/10-goodvms.sh:ro
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "vms"]
+      interval: 1s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.34
+    ports:
+      - "127.0.0.1:51025:1025"
+      - "127.0.0.1:58025:8025"

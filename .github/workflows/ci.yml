@@ -1,0 +1,126 @@
+# GoodVMS CI: every push to main and every pull request.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goodvms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, types, access scan and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      # ACC-1: every page, route and server action uses an access wrapper.
+      - run: npm run check:access
+      - run: npm test
+      - name: Integration tests on PostgreSQL 18 and a test inbox
+        run: |
+          npm run db:test:up
+          npm run test:integration
+      - run: npm run build
+      # Google Chrome only, on desktop and phone sizes. The core journeys in
+      # Firefox and WebKit run locally before each release (README).
+      - name: End-to-end tests in Google Chrome, desktop and phone, with axe
+        run: |
+          npx playwright install --with-deps chrome
+          CHROME_PATH=/opt/google/chrome/chrome npm run test:e2e -- --project=desktop --project=phone
+      # DEMO-7: the app as a demo, on its seeded data: labels on every page, email and download.
+      - name: Demo labels (DEMO-7)
+        run: CHROME_PATH=/opt/google/chrome/chrome npm run test:demo
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t goodvms:ci .
+      # HRD-6: the image runs as a non-root user.
+      - run: test "$(docker run --rm goodvms:ci id -u)" = "10001"
+
+  install:
+    # OPS-1 to OPS-4, HRD-7: install as an organisation would, put the
+    # example Caddy configuration in front, scan it with ZAP, then back up,
+    # restore with the key shown at install, and update.
+    name: Install, proxy, scan, restore, update
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install (OPS-1)
+        # Throwaway keys: kept out of the log all the same.
+        run: ./vms install --domain localhost --port 8080 --keys-saved </dev/null >"$RUNNER_TEMP/install.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install.log"; exit 1; }
+      - name: Keep the backup key shown once
+        run: grep -o 'AGE-SECRET-KEY-1[A-Z0-9]*' "$RUNNER_TEMP/install.log" | head -1 > "$RUNNER_TEMP/backup-key.txt"
+      - name: Put the example Caddy configuration in front (HRD-7)
+        run: |
+          # ZAP's TLS client sends no server name for "localhost".
+          { printf '{\n\tdefault_sni localhost\n}\n\n'; ./vms proxy-example caddy; } > "$RUNNER_TEMP/Caddyfile"
+          docker run -d --name caddy --network host -v "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.7
+          sleep 5
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 308
+          curl -skI https://localhost/ | grep -qi '^strict-transport-security:'
+      - name: ZAP baseline scan
+        run: |
+          mkdir -p "$RUNNER_TEMP/zap" && chmod 777 "$RUNNER_TEMP/zap"
+          cp ../tests/zap/rules.tsv "$RUNNER_TEMP/zap/"
+          docker run --rm --network host -v "$RUNNER_TEMP/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:2.17.0 \
+            zap-baseline.py -t https://localhost/ -m 3 -c rules.tsv -I -r zap.html
+      - name: Back up and restore (OPS-3, OPS-4)
+        run: |
+          ./vms backup
+          ./vms restore "backups/$(ls backups | tail -1)" --identity "$RUNNER_TEMP/backup-key.txt" --yes
+          test "$(curl -sk https://localhost/api/health)" = '{"status":"ok"}'
+      - name: Update (OPS-2)
+        run: |
+          ./vms update
+          test "$(curl -sk https://localhost/api/health)" = '{"status":"ok"}'
+      - name: Changing the address
+        run: |
+          # The same address, pasted as a URL: nothing changes, nothing restarts.
+          ./vms set-domain 'https://LOCALHOST/' | grep -q 'already https://localhost'
+          # Not a host name: refused.
+          if ./vms set-domain 'bad_host!'; then exit 1; fi
+          grep -qx 'APP_ORIGIN=https://localhost' .env
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zap-report
+          path: ${{ runner.temp }}/zap/zap.html
+          retention-days: 14
+
+  secrets:
+    # REL-5: no secrets in the repository's history.
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: >
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.28.0
+          git /repo --no-banner --redact

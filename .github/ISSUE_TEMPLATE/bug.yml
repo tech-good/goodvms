@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in GoodVMS doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't include anyone's personal data: names, email addresses, phone numbers or health notes.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: "1. Sign in as staff\n2. Open an event's roster\n3. …"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you run, from the changelog or your git tag, such as 1.0.0.
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Who sees it
+      multiple: true
+      options:
+        [
+          A visitor,
+          A volunteer,
+          Staff,
+          A viewer,
+          An admin,
+          Whoever runs the server,
+        ]
+  - type: textarea
+    id: environment
+    attributes:
+      label: Browser, device or server
+      description: For example Firefox on Windows, an iPhone, or the server's operating system and Docker version.

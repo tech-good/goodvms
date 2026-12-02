@@ -1,0 +1,33 @@
+GoodVMS
+Copyright 2026 Tech for Good and the GoodVMS contributors
+
+This product includes software developed by Tech for Good
+(https://techgood.co/).
+
+This product bundles data/common-passwords.txt.gz, derived from SecLists
+(https://github.com/danielmiessler/SecLists), which is available under
+the MIT License: Copyright (c) 2018 Daniel Miessler.
+
+This product bundles the Noto Sans font (public/fonts/), Copyright 2022
+The Noto Project Authors, under the SIL Open Font License 1.1.
+
+This product bundles, for certificates (data/fonts/), the Crimson Text
+font, Copyright 2010 The Crimson Text Project Authors; the Lato font,
+Copyright (c) 2010-2014 by tyPoland Lukasz Dziedzic, with Reserved Font
+Name "Lato"; and the Great Vibes font, Copyright 2015 The Great Vibes Pro
+Project Authors: each under the SIL Open Font License 1.1, whose text is
+in data/fonts/.
+
+The demo's photos (data/demo-photos/) and the home page's default photos
+(public/home/) are in the public domain: US government works, or
+dedicated under CC0 1.0. Their sources are listed in each folder's
+README.md.
+
+The container image includes, through the sharp package's prebuilt
+binaries, libvips (https://github.com/libvips/libvips), Copyright John
+Cupitt and others, under the GNU Lesser General Public License 3.0 or
+later. It is linked dynamically and unmodified; its source is at that
+address.
+
+The code of conduct (CODE_OF_CONDUCT.md) is adapted from the Contributor
+Covenant 2.1 (https://www.contributor-covenant.org), under CC BY 4.0.

@@ -1,0 +1,455 @@
+#!/bin/sh
+# vms: install and run GoodVMS with Docker Compose (OPS-1).
+#
+#   ./vms install           set up this server: .env, keys, database, start
+#   ./vms start | stop      start or stop every service
+#   ./vms status            what's running, and on which addresses
+#   ./vms logs [service]    follow the logs
+#   ./vms proxy-example nginx|caddy
+#                           print a configuration for the proxy in front
+#   ./vms check             check HTTPS, HSTS and exposed ports (HRD-7)
+#   ./vms setup-link        a new link for creating the first admin
+#   ./vms set-domain <host> change the address people use, such as volunteer.example.org
+#   ./vms backup            make an encrypted backup now, and copy it to ./backups
+#   ./vms backups           list the backups kept on the server
+#   ./vms restore <file> --identity <file>
+#                           replace all data with a backup (OPS-4)
+#   ./vms update            back up, rebuild from this copy's code, migrate, restart (OPS-2)
+#   ./vms keys import <file>
+#                           put a saved key file back, when restoring onto a new server
+#   ./vms keys add-backup-key
+#                           give an older installation a backup key
+#
+#   ./vms install --demo    a separate demo with made-up data and a test inbox (DEMO-1)
+#   ./vms demo start | stop | status | logs | setup-link
+#   ./vms demo update       rebuild it from this copy's code and migrate, keeping its data
+#   ./vms demo reset        empty the demo and fill it again (DEMO-6)
+#   ./vms demo remove       delete the demo and all its data
+#
+# rotate-keys arrives later.
+set -eu
+
+DEPLOY_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ENV_FILE="$DEPLOY_DIR/.env"
+# DEMO-1: the demo is a separate installation, with its own settings file
+# and Compose project, so it can run beside a real one.
+DEMO_ENV_FILE="$DEPLOY_DIR/.env.demo"
+use_demo() { ENV_FILE="$DEMO_ENV_FILE"; }
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'vms: %s\n' "$*" >&2; exit 1; }
+
+compose() { docker compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" -f "$DEPLOY_DIR/compose.yaml" "$@"; }
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || fail "Docker isn't installed. See https://docs.docker.com/engine/install/"
+  docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 isn't available ('docker compose')."
+  docker info >/dev/null 2>&1 || fail "Can't reach Docker. Is it running, and may this user use it?"
+}
+
+need_install() { [ -f "$ENV_FILE" ] || fail "Not installed yet. Run: ./vms install$([ "$ENV_FILE" = "$DEMO_ENV_FILE" ] && printf ' --demo')"; }
+
+env_value() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+password() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; }
+
+ask() {
+  # ask VAR "Question" default
+  printf '%s' "$2${3:+ [$3]}: " >&2
+  read -r answer || answer=""
+  eval "$1=\${answer:-\$3}"
+}
+
+cmd_install() {
+  domain="" port="" local_testing="" keys_saved="" demo="" smtp_host="" smtp_port="587" smtp_tls="starttls" smtp_user="" mail_from=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --domain) domain=$2; shift 2 ;;
+      --port) port=$2; shift 2 ;;
+      --smtp-host) smtp_host=$2; shift 2 ;;
+      --smtp-port) smtp_port=$2; shift 2 ;;
+      --smtp-tls) smtp_tls=$2; shift 2 ;;
+      --smtp-user) smtp_user=$2; shift 2 ;;
+      --mail-from) mail_from=$2; shift 2 ;;
+      --local-testing) local_testing=1; shift ;;
+      --keys-saved) keys_saved=1; shift ;;
+      --demo) demo=1; shift ;;
+      *) fail "Unknown option for install: $1" ;;
+    esac
+  done
+  if [ -n "$demo" ]; then
+    # DEMO-1: plain HTTP on this machine unless given a domain; its own
+    # port, inbox port and network; its keys aren't worth saving.
+    use_demo
+    [ -n "$domain" ] || local_testing=1
+    port=${port:-8095}
+    keys_saved=1
+    mail_port=8026 net=81
+  else
+    mail_port=8025 net=80
+  fi
+  port=${port:-8080}
+
+  need_docker
+  [ ! -f "$ENV_FILE" ] || fail "Already installed here ($ENV_FILE exists)."
+
+  if [ -n "$local_testing" ]; then
+    origin="http://localhost:$port"
+    say "Local testing: plain HTTP on $origin. Never use this on a server people can reach."
+  else
+    [ -n "$domain" ] || ask domain "The address people will use, such as volunteer.example.org" ""
+    [ -n "$domain" ] || fail "An address is needed."
+    case "$domain" in *[!A-Za-z0-9.-]*) fail "\"$domain\" isn't a host name." ;; esac
+    origin="https://$domain"
+  fi
+  case "$port" in *[!0-9]*|"") fail "The port must be a number." ;; esac
+
+  # Email: sign-in links, invitations and security notices need it.
+  # DEMO-3: a demo's email goes only to its own test inbox.
+  smtp_password=""
+  if [ -n "$local_testing" ] || [ -n "$demo" ]; then
+    smtp_host=mailpit smtp_port=1025 smtp_tls=off mail_from="volunteer@localhost"
+    say "Email goes to a local test inbox at http://127.0.0.1:$mail_port."
+  else
+    say ""
+    say "Email: GoodVMS sends sign-in links and security notices through your mail server."
+    [ -n "$smtp_host" ] || ask smtp_host "Mail server (SMTP) host, or leave empty to set it later" ""
+    if [ -n "$smtp_host" ]; then
+      ask smtp_port "Port" "$smtp_port"
+      ask smtp_tls "Encryption: starttls (usually port 587) or tls (usually 465)" "$smtp_tls"
+      case "$smtp_tls" in starttls|tls) ;; *) fail "Encryption must be starttls or tls." ;; esac
+      [ -n "$smtp_user" ] || ask smtp_user "User name, if the server needs one" ""
+      if [ -n "$smtp_user" ]; then
+        printf '%s' "Password (not shown): " >&2
+        stty -echo 2>/dev/null || true
+        read -r smtp_password || smtp_password=""
+        stty echo 2>/dev/null || true
+        printf '\n' >&2
+      fi
+      [ -n "$mail_from" ] || ask mail_from "Send email from" "volunteer@$domain"
+    else
+      say "No email until you set SMTP_HOST and the rest in $ENV_FILE, then run ./vms start."
+    fi
+  fi
+  case "$smtp_host$smtp_port$smtp_user$smtp_password$mail_from" in
+    *"
+"*|*\'*) fail "Email settings can't contain line breaks or quotes." ;;
+  esac
+
+  say "Writing $ENV_FILE with new passwords."
+  (
+    umask 077
+    {
+      say "# Written by ./vms install on $(date -u +%Y-%m-%dT%H:%M:%SZ). Never commit this file."
+      say "APP_ORIGIN=$origin"
+      [ -z "$local_testing" ] || say "ALLOW_INSECURE_HTTP=local-testing"
+      [ -z "$local_testing$demo" ] || say "COMPOSE_PROFILES=mail-testing"
+      if [ -n "$demo" ]; then
+        say "# A demo (DEMO-1): its own Compose project, network and inbox port."
+        say "COMPOSE_PROJECT_NAME=goodvms-demo"
+        say "VMS_DEMO=1"
+        say "MAILPIT_PORT=$mail_port"
+        say "VMS_SUBNET=172.30.$net.0/24"
+        say "VMS_GATEWAY=172.30.$net.1"
+      fi
+      say "VMS_PORT=$port"
+      say "# The proxy in front connects through this address (HRD-3). Add others, comma-separated."
+      say "TRUSTED_PROXIES=172.30.$net.1"
+      say "POSTGRES_PASSWORD=$(password)"
+      say "VMS_OWNER_PASSWORD=$(password)"
+      say "VMS_APP_PASSWORD=$(password)"
+      say "SMTP_HOST=$smtp_host"
+      say "SMTP_PORT=$smtp_port"
+      say "SMTP_TLS=$smtp_tls"
+      say "SMTP_USER=$smtp_user"
+      say "SMTP_PASSWORD='$smtp_password'"
+      say "MAIL_FROM=$mail_from"
+    } >"$ENV_FILE"
+  )
+
+  say "Building the image. This takes a few minutes the first time."
+  compose build app
+
+  say ""
+  if [ -n "$demo" ]; then
+    compose run --rm keygen >/dev/null
+  else
+    compose run --rm keygen
+  fi
+  if [ -z "$keys_saved" ]; then
+    while :; do
+      printf '%s' "Type \"saved\" once you've stored the key file and the backup key above somewhere safe: " >&2
+      read -r answer || fail "Stopped. The keys aren't shown again: if you didn't save them, run 'docker compose down -v' here, delete .env, and install again."
+      [ "$answer" = "saved" ] && break
+    done
+  fi
+
+  say "Starting the database and applying migrations."
+  compose up -d --wait db
+  compose run --rm migrate
+  if [ -n "$demo" ]; then
+    say "Filling the demo with made-up data."
+    compose run --rm demo-seed
+  fi
+  compose up -d --wait
+
+  say ""
+  say "GoodVMS ${demo:+(demo) }is running on 127.0.0.1:$port."
+  say ""
+  if [ -n "$demo" ]; then
+    say "Every email it sends lands in the test inbox: http://127.0.0.1:$mail_port"
+    say "Volunteers sign in with their address, such as amina.yusuf@volunteers.test; the link arrives there."
+    say "Reset it at any time with ./vms demo reset, and delete it with ./vms demo remove."
+    say ""
+  fi
+  setup_link
+  if [ -z "$local_testing" ]; then
+    say "Next: point your proxy at it, with TLS for $domain. For an example:"
+    say "  ./vms proxy-example nginx    or    ./vms proxy-example caddy"
+    say "Then run ./vms check."
+  else
+    say "Open $origin"
+  fi
+}
+
+# Prints a single-use link for creating the first admin (no default
+# accounts). It works for 24 hours, and only while there is no admin.
+setup_link() {
+  compose run --rm --no-deps -e APP_ORIGIN="$(env_value APP_ORIGIN)" app node dist/cli.mjs setup-link
+}
+
+# OPS-3: the worker makes the backup; a copy comes out to ./backups, for the
+# organisation to keep somewhere else too (docs/install.md).
+cmd_backup() {
+  mkdir -p "$DEPLOY_DIR/backups"
+  # The file's name is the command's last line; log lines come before it.
+  file=$(compose exec -T worker node dist/cli.mjs backup now | tail -n 1) || fail "The backup failed. See: ./vms logs worker"
+  case "$file" in goodvms-*.dump.age) ;; *) fail "The backup failed. See: ./vms logs worker" ;; esac
+  compose cp "worker:/backups/$file" "$DEPLOY_DIR/backups/$file" >/dev/null
+  chmod 600 "$DEPLOY_DIR/backups/$file"
+  say "Backed up to $DEPLOY_DIR/backups/$file"
+  say "Copy it somewhere off this server too. Restoring it needs the backup key's private half."
+}
+
+# OPS-4: replaces everything with a backup. The backup goes into a fresh
+# database first; only if all of it restores is that swapped in for the
+# live one, so a failed restore changes nothing. The backup is decrypted in
+# a container as this user, so the files are read with this user's
+# permissions, and the plain dump never touches the disk.
+cmd_restore() {
+  file="" identity="" yes=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --identity) identity=$2; shift 2 ;;
+      --yes) yes=1; shift ;;
+      *) file=$1; shift ;;
+    esac
+  done
+  [ -n "$file" ] && [ -f "$file" ] || fail "Give the backup file: ./vms restore <file> --identity <file>"
+  [ -n "$identity" ] && [ -f "$identity" ] || fail "Give the file holding the backup key's private half (AGE-SECRET-KEY-...) with --identity."
+  file_abs=$(CDPATH= cd -- "$(dirname -- "$file")" && pwd)/$(basename -- "$file")
+  identity_abs=$(CDPATH= cd -- "$(dirname -- "$identity")" && pwd)/$(basename -- "$identity")
+  if [ -z "$yes" ]; then
+    say "This replaces ALL of this installation's data with the backup $(basename -- "$file")."
+    printf '%s' "Type \"restore\" to go on: " >&2
+    read -r answer || answer=""
+    [ "$answer" = "restore" ] || fail "Stopped. Nothing was changed."
+  fi
+
+  say "Restoring into a fresh database..."
+  compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q <<'SQL'
+DROP DATABASE IF EXISTS vms_restore;
+CREATE DATABASE vms_restore OWNER vms_owner;
+REVOKE ALL ON DATABASE vms_restore FROM PUBLIC;
+GRANT CONNECT ON DATABASE vms_restore TO vms_app;
+\connect vms_restore
+ALTER SCHEMA public OWNER TO vms_owner;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO vms_app;
+SQL
+  if ! compose run --rm --no-deps -T --user "$(id -u):$(id -g)" \
+      -v "$file_abs:/restore/backup.age:ro" -v "$identity_abs:/restore/identity:ro" \
+      worker node dist/cli.mjs backup decrypt --identity /restore/identity --in /restore/backup.age \
+    | compose exec -T db pg_restore -U postgres --exit-on-error -d vms_restore; then
+    compose exec -T db psql -U postgres -q -c "DROP DATABASE IF EXISTS vms_restore"
+    fail "The restore failed, and nothing was changed. Check that the backup key matches this backup."
+  fi
+
+  say "Swapping it in..."
+  compose stop app worker
+  compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q <<'SQL'
+DROP DATABASE vms WITH (FORCE);
+ALTER DATABASE vms_restore RENAME TO vms;
+SQL
+  compose up -d --wait app worker
+  compose exec -T worker node dist/cli.mjs backup record-restore --file "$(basename -- "$file")"
+  say "Restored from $(basename -- "$file")."
+}
+
+# OPS-2: back up first, then rebuild from this copy's code, migrate forward
+# and restart. Pull your fork's changes before running it.
+cmd_update() {
+  cmd_backup
+  compose build app
+  compose run --rm migrate
+  compose up -d --wait
+  say "Updated. If something is wrong, the backup above restores what was there before."
+}
+
+cmd_keys() {
+  sub=${1:-}
+  [ $# -eq 0 ] || shift
+  case "$sub" in
+    import)
+      [ -n "${1:-}" ] && [ -f "$1" ] || fail "Give the saved key file: ./vms keys import <file>"
+      # Through standard input, so the file's own permissions don't matter.
+      compose run --rm --no-deps -T --entrypoint sh keygen -c 'umask 377 && cat > /etc/vms/keys.json.new && mv -f /etc/vms/keys.json.new /etc/vms/keys.json' <"$1"
+      compose run --rm --no-deps --entrypoint node keygen dist/cli.mjs keys check
+      compose restart app worker
+      ;;
+    add-backup-key)
+      compose run --rm --no-deps --entrypoint node keygen dist/cli.mjs keys add-backup-key --file /etc/vms/keys.json
+      compose restart worker
+      ;;
+    *) fail "Say which: ./vms keys import <file>  or  ./vms keys add-backup-key" ;;
+  esac
+}
+
+cmd_proxy_example() {
+  need_install
+  kind=${1:-}
+  case "$kind" in
+    nginx) file="$DEPLOY_DIR/examples/nginx.conf" ;;
+    caddy) file="$DEPLOY_DIR/examples/Caddyfile" ;;
+    *) fail "Say which: ./vms proxy-example nginx  or  ./vms proxy-example caddy" ;;
+  esac
+  host=$(env_value APP_ORIGIN | sed 's|^https\{0,1\}://||')
+  sed -e "s/volunteer\.example\.org/$host/g" -e "s/127\.0\.0\.1:8080/127.0.0.1:$(env_value VMS_PORT)/g" "$file"
+}
+
+cmd_check() {
+  need_install
+  command -v curl >/dev/null 2>&1 || fail "curl is needed for the check."
+  origin=$(env_value APP_ORIGIN)
+  host=$(printf '%s' "$origin" | sed 's|^https\{0,1\}://||')
+  problems=0
+  ok() { say "  ok    $*"; }
+  bad() { say "  FAIL  $*"; problems=$((problems + 1)); }
+
+  say "Checking $origin from this server:"
+  case "$(compose port app 8080 2>/dev/null)" in
+    127.0.0.1:*) ok "the app listens only on this machine" ;;
+    ""|*:0) bad "the app isn't running" ;;
+    *) bad "the app is published beyond this machine: $(compose port app 8080)" ;;
+  esac
+  # Compose prints ":0" for a port that isn't published.
+  case "$(compose port db 5432 2>/dev/null || true)" in
+    ""|*:0) ok "PostgreSQL isn't published" ;;
+    *) bad "PostgreSQL is published: $(compose port db 5432)" ;;
+  esac
+
+  if [ -n "$(env_value ALLOW_INSECURE_HTTP)" ]; then
+    bad "plain HTTP is allowed for local testing (ALLOW_INSECURE_HTTP)"
+  else
+    code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/" || true)
+    case "$code" in
+      30[178]\ https://*) ok "plain HTTP redirects to HTTPS" ;;
+      *) bad "plain HTTP doesn't redirect to HTTPS (got: ${code:-no answer})" ;;
+    esac
+    if curl -sI "https://$host/" | grep -qi '^strict-transport-security:'; then ok "HTTPS sends HSTS"; else bad "HTTPS doesn't answer, or sends no HSTS"; fi
+  fi
+
+  [ "$problems" -eq 0 ] && say "Everything checked is in order." || { say "$problems problem(s). See docs/install.md."; exit 1; }
+}
+
+# DEMO-1, DEMO-6: the demo's own commands.
+cmd_demo() {
+  use_demo
+  sub="${1:-help}"
+  [ $# -eq 0 ] || shift
+  case "$sub" in
+    start) need_docker; need_install; compose up -d --wait app worker mailpit ;;
+    stop) need_docker; need_install; compose stop ;;
+    status) need_docker; need_install; compose ps ;;
+    logs) need_docker; need_install; compose logs -f "$@" ;;
+    setup-link) need_docker; need_install; setup_link ;;
+    update)
+      need_docker; need_install
+      say "Rebuilding the demo from this copy's code; its data stays."
+      compose build app
+      compose run --rm migrate
+      compose up -d --wait app worker mailpit ;;
+    reset)
+      need_docker; need_install
+      say "Emptying the demo and filling it again. Admins, sign-ins and anything you changed go."
+      compose run --rm demo-seed node dist/cli.mjs demo reset
+      setup_link ;;
+    remove)
+      need_docker; need_install
+      if [ "${1:-}" != "--yes" ]; then
+        printf '%s' "This deletes the demo and all its data. Type \"remove\" to go ahead: " >&2
+        read -r answer || answer=""
+        [ "$answer" = "remove" ] || fail "Nothing deleted."
+      fi
+      compose --profile mail-testing --profile tools down -v --remove-orphans
+      rm -f "$ENV_FILE"
+      say "The demo is gone." ;;
+    *) fail "Unknown demo command '$sub'. Run ./vms help" ;;
+  esac
+}
+
+# The site's address, changed after install: a temporary address for the
+# real one, or a new domain. Every link GoodVMS makes follows APP_ORIGIN.
+cmd_set_domain() {
+  domain=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+  [ -n "$domain" ] || fail "Give the new address: ./vms set-domain volunteer.example.org"
+  # Accept a pasted URL: keep only its host.
+  case "$domain" in http://*|https://*) domain=${domain#*://}; domain=${domain%%/*} ;; esac
+  case "$domain" in *[!a-z0-9.-]*|.*|*.|*..*|"") fail "\"$domain\" isn't a host name." ;; esac
+  old=$(env_value APP_ORIGIN)
+  if [ "$old" = "https://$domain" ]; then say "The address is already https://$domain."; return; fi
+  (
+    umask 077
+    sed -e "s|^APP_ORIGIN=.*|APP_ORIGIN=https://$domain|" -e '/^ALLOW_INSECURE_HTTP=local-testing$/d' "$ENV_FILE" > "$ENV_FILE.new"
+  )
+  mv "$ENV_FILE.new" "$ENV_FILE"
+  say "The address is now https://$domain (it was $old). Restarting."
+  compose up -d --wait app worker
+  say ""
+  say "Next:"
+  say "  1. Point $domain's DNS at this server."
+  say "  2. Give your proxy the new address: ./vms proxy-example caddy (or nginx) prints one,"
+  say "     then check it with ./vms check."
+  mail_from=$(env_value MAIL_FROM)
+  case "$mail_from" in
+    *@"$domain") ;;
+    *) say "  3. Email is sent from $mail_from. To send from the new domain, change MAIL_FROM in"
+       say "     $ENV_FILE, set up the domain with your mail provider, and run ./vms start." ;;
+  esac
+  [ "$(env_value COMPOSE_PROFILES)" != "mail-testing" ] || say "  Email still goes to the local test inbox: set SMTP_HOST and the rest in $ENV_FILE for real email."
+  say "Links already sent, and the QR codes on certificates already issued, keep the old address:"
+  say "if you can, have the old address redirect to the new one."
+}
+
+cmd="${1:-help}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  install) cmd_install "$@" ;;
+  start) need_docker; need_install; compose up -d --wait app worker ;;
+  stop) need_docker; need_install; compose stop ;;
+  status) need_docker; need_install; compose ps ;;
+  logs) need_docker; need_install; compose logs -f "$@" ;;
+  proxy-example) cmd_proxy_example "$@" ;;
+  check) need_docker; cmd_check ;;
+  setup-link) need_docker; need_install; setup_link ;;
+  set-domain) need_docker; need_install; cmd_set_domain "$@" ;;
+  backup) need_docker; need_install; cmd_backup ;;
+  backups) need_docker; need_install; compose exec -T worker ls -1 /backups ;;
+  restore) need_docker; need_install; cmd_restore "$@" ;;
+  update) need_docker; need_install; cmd_update ;;
+  keys) need_docker; need_install; cmd_keys "$@" ;;
+  demo) cmd_demo "$@" ;;
+  rotate-keys) fail "'rotate-keys' arrives in a later release." ;;
+  help|-h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) fail "Unknown command '$cmd'. Run ./vms help" ;;
+esac

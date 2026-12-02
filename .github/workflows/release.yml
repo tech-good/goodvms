@@ -1,0 +1,32 @@
+# REL-3 (simplified for the MVP): pushing a tag v<version> checks
+# that it matches package.json, builds the image, and publishes a GitHub
+# release whose notes are that version's section of CHANGELOG.md, with its
+# "Security fixes" heading. Signing and a software bill of materials come
+# later.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - name: Release notes from the changelog
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '^### Security fixes' "$RUNNER_TEMP/notes.md" || { echo "The changelog's section for $version needs a 'Security fixes' heading."; exit 1; }
+      - name: The image builds
+        run: docker build -t "goodvms:${GITHUB_REF_NAME#v}" .
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "GoodVMS ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+/* I18N-6: bundled fonts only. Latin and Latin Extended subsets of Noto Sans. */
+@font-face {
+  font-family: "Noto Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/noto-sans-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Noto Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/noto-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Logical properties and utilities throughout (ms-, pe-, start-...), so
+   right-to-left languages need no new styles (I18N-2); a lint rule
+   rejects physical ones. Nothing loads from outside the installation. */
+
+@theme {
+  --color-ink: #1d2327;
+  --color-paper: #f7f8f5;
+  --color-surface: #ffffff;
+  --color-muted: #56616b;
+  --color-line: #d5dad4;
+  --color-accent: #1f6f5c;
+  --color-accent-ink: #ffffff;
+  --color-danger: #a12a2a;
+  --color-danger-soft: #fbeceb;
+  --color-ok-soft: #e7f3ee;
+  --font-sans: "Noto Sans Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-ink: #e6eae7;
+    --color-paper: #121719;
+    --color-surface: #1a2124;
+    --color-muted: #a0aab0;
+    --color-line: #2f393d;
+    --color-accent: #6fcfb3;
+    --color-accent-ink: #0d1f1a;
+    --color-danger: #f08c84;
+    --color-danger-soft: #3a1d1c;
+    --color-ok-soft: #173229;
+  }
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Over a photo (BRD-5), the accent may not stand out; white does. */
+.on-photo :focus-visible {
+  outline-color: #ffffff;
+}
+
+/* The team's tables: on a phone, smaller text and tighter cells, so more columns
+   fit before the table scrolls sideways; headings and dates don't wrap. */
+@layer components {
+  .data-table th {
+    white-space: nowrap;
+  }
+  .data-table .nowrap {
+    white-space: nowrap;
+  }
+  @media (max-width: 639px) {
+    .data-table {
+      font-size: 0.875rem;
+    }
+    .data-table :is(th, td) {
+      padding: 0.5rem;
+    }
+  }
+}
